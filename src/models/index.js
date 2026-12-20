@@ -33,6 +33,8 @@ const companySchema = new Schema(
     themeColor: { type: String, default: '#1d6ff2' },
     assetPrefix: { type: String, default: 'AST', trim: true, maxlength: 30 },
     assetSeq: { type: Number, default: 0 },
+    // customisable drop-down lists for the asset form (null = built-in defaults)
+    options: { type: Object, default: null },
     owner: { type: Schema.Types.ObjectId, ref: 'User', required: true },
   },
   { timestamps: true, toJSON: jsonOpts }
@@ -70,7 +72,7 @@ const assetSchema = new Schema(
     storageHDD: str,
     os: str,
     serialNo: str,
-    capacity: str,
+    accessories: { type: [new Schema({ type: { type: String, trim: true }, detail: { type: String, trim: true, default: '' } }, { _id: false })], default: [] },
     purchaseDate: { type: Date, default: null },
     assignedTo: str,
     empId: str,

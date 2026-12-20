@@ -3,35 +3,14 @@ const mongoose = require('mongoose');
 const multer = require('multer');
 const { Asset, Company } = require('../models');
 const companyAccess = require('../middleware/companyAccess');
-const { CATEGORIES, normalizeStatus } = require('../utils/constants');
-const { parseDate } = require('../utils/parse');
+const { CATEGORIES, withDefaults } = require('../utils/constants');
+const { sanitize, httpError } = require('../utils/assetFields');
 const { buildWorkbook, parseWorkbook } = require('../utils/excel');
 
 const router = express.Router({ mergeParams: true });
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 4 * 1024 * 1024 } });
 
-const httpError = (status, message) => Object.assign(new Error(message), { status });
-
-const TEXT_FIELDS = [
-  'assetId', 'brand', 'model', 'processor', 'ram', 'storageSSD', 'storageHDD', 'os',
-  'serialNo', 'capacity', 'assignedTo', 'empId', 'department', 'location', 'remarks',
-];
-
-function sanitize(body) {
-  const out = {};
-  TEXT_FIELDS.forEach((k) => {
-    if (body[k] !== undefined) out[k] = String(body[k] ?? '').trim().slice(0, 300);
-  });
-  if (body.category !== undefined) {
-    if (!CATEGORIES.includes(body.category)) throw httpError(400, 'Unknown category');
-    out.category = body.category;
-  }
-  if (body.status !== undefined) out.status = normalizeStatus(body.status);
-  if (body.purchaseDate !== undefined) out.purchaseDate = parseDate(body.purchaseDate);
-  return out;
-}
-
-/** Reserve `n` sequential asset ids like  LLD/00123  for this company */
+/** Reserve `n` sequential asset ids like  PREFIX/00123  for this company */
 async function reserveAssetIds(companyId, n) {
   const c = await Company.findByIdAndUpdate(companyId, { $inc: { assetSeq: n } }, { new: true });
   const start = c.assetSeq - n + 1;
@@ -39,6 +18,7 @@ async function reserveAssetIds(companyId, n) {
 }
 
 const safeName = (s) => String(s).replace(/[^\w.-]+/g, '_').replace(/^_+|_+$/g, '') || 'company';
+const SHEET_KEYS = ['laptops', 'desktops', 'employees'];
 
 /* ------------------------------ list ------------------------------ */
 router.get('/', companyAccess('view'), async (req, res, next) => {
@@ -55,13 +35,14 @@ router.get('/', companyAccess('view'), async (req, res, next) => {
 
 /* --------------------------- export / template --------------------------- */
 async function sendWorkbook(req, res, template) {
-  const which = ['laptops', 'desktops', 'accessories'].includes(req.query.sheet) ? req.query.sheet : 'all';
+  const which = SHEET_KEYS.includes(req.query.sheet) ? req.query.sheet : 'all';
   const assets = template ? [] : await Asset.find({ company: req.company._id }).sort({ createdAt: 1, _id: 1 }).lean();
   const buffer = await buildWorkbook({
     companyName: req.company.name,
     assets,
-    which,
+    which: template && which === 'employees' ? 'all' : which,
     template,
+    options: withDefaults(req.company.options),
     timezone: process.env.EXPORT_TIMEZONE || 'Asia/Dhaka',
   });
   const stamp = new Date().toISOString().slice(0, 10);

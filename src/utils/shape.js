@@ -1,4 +1,5 @@
 const { effectivePermissions } = require('./permissions');
+const { withDefaults } = require('./constants');
 
 const shapeCompany = (c) => ({
   id: String(c._id),
@@ -6,6 +7,7 @@ const shapeCompany = (c) => ({
   logoUrl: c.logoUrl || '',
   themeColor: c.themeColor || '#1d6ff2',
   assetPrefix: c.assetPrefix || 'AST',
+  options: withDefaults(c.options),
   ownerId: String(c.owner),
 });
 

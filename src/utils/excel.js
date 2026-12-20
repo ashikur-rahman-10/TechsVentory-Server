@@ -1,6 +1,7 @@
 const ExcelJS = require('exceljs');
-const { CATEGORIES, STATUSES, normalizeCategory, normalizeStatus } = require('./constants');
+const { STATUSES, withDefaults, normalizeAccessoryType, normalizeCategory, normalizeStatus } = require('./constants');
 const { parseDate, toText, fmtDot } = require('./parse');
+const { groupEmployees, accessoryLabel } = require('./employees');
 
 /* ---------------------------------------------------------------------------
  * Layout copied from the customer's sample sheet:
@@ -8,6 +9,7 @@ const { parseDate, toText, fmtDot } = require('./parse');
  *   row 4    : blue header row
  *   row 5    : italic hint row (example values)
  *   row 6+   : data (drop-downs on Brand, Processor, RAM, Storage, OS, Location, Status)
+ * Extra columns compared with the sample: "Serial No." and "Accessories".
  * ------------------------------------------------------------------------- */
 
 const FIRST_DATA_ROW = 6;
@@ -17,6 +19,7 @@ const deviceCols = (brandHeader, noun) => [
   { key: 'assetId', header: 'Asset ID', width: 20, hint: 'LAP001', align: 'left' },
   { key: 'brand', header: brandHeader, width: 13, hint: 'Dell, HP', align: 'center', list: 'brand' },
   { key: 'model', header: 'Model', width: 24, hint: 'ABC 5410', align: 'center' },
+  { key: 'serialNo', header: 'Serial No.', width: 20, hint: 'SN123456', align: 'center' },
   { key: 'processor', header: 'Processor', width: 19, hint: 'Intel i5 10th Gen', align: 'center', list: 'processor' },
   { key: 'ram', header: 'RAM', width: 10, hint: '8GB, 16GB', align: 'center', list: 'ram' },
   { key: 'storageSSD', header: 'Storage', width: 12, hint: '512GB SSD', align: 'center', list: 'storageSSD' },
@@ -28,38 +31,30 @@ const deviceCols = (brandHeader, noun) => [
   { key: 'department', header: 'Department', width: 30, hint: 'Department the employee belongs to', align: 'left' },
   { key: 'location', header: 'Location', width: 20, hint: 'Office or branch location', align: 'center', list: 'location' },
   { key: 'status', header: 'Status', width: 22, hint: 'Active, In Repair, Returned, Spare.', align: 'center', list: 'status' },
+  { key: 'accessories', header: 'Accessories', width: 34, hint: 'Mouse, Keyboard (Dell KB216), UPS', align: 'left' },
   { key: 'remarks', header: 'Remarks', width: 18, hint: '', align: 'left' },
 ];
 
-const ACCESSORY_COLS = [
+const EMPLOYEE_COLS = [
   { key: 'sl', header: 'SL No.', width: 7, align: 'center' },
-  { key: 'assetId', header: 'Asset ID', width: 20, hint: 'ACC001', align: 'left' },
-  { key: 'category', header: 'Item Type', width: 16, hint: 'Mouse, UPS, Pen Drive', align: 'center', list: 'category' },
-  { key: 'brand', header: 'Brand', width: 14, hint: 'Logitech, APC', align: 'center' },
-  { key: 'model', header: 'Model', width: 24, hint: 'M221', align: 'center' },
-  { key: 'serialNo', header: 'Serial No.', width: 20, hint: 'SN123456', align: 'center' },
-  { key: 'capacity', header: 'Capacity / Size', width: 16, hint: '32GB, 1TB, 650VA', align: 'center' },
-  { key: 'purchaseDate', header: 'Purchase Date', width: 15, hint: 'Date of purchase', align: 'center' },
-  { key: 'assignedTo', header: 'Assigned To', width: 32, hint: 'Name of employee using the item', align: 'left' },
+  { key: 'name', header: 'Employee Name', width: 30, hint: 'Name of employee', align: 'left' },
   { key: 'empId', header: 'EMP. ID', width: 11, hint: '12345', align: 'center' },
-  { key: 'department', header: 'Department', width: 30, hint: 'Department the employee belongs to', align: 'left' },
-  { key: 'location', header: 'Location', width: 20, hint: 'Office or branch location', align: 'center', list: 'location' },
-  { key: 'status', header: 'Status', width: 22, hint: 'Active, In Repair, Returned, Spare.', align: 'center', list: 'status' },
-  { key: 'remarks', header: 'Remarks', width: 18, hint: '', align: 'left' },
+  { key: 'department', header: 'Department', width: 28, hint: 'Department', align: 'left' },
+  { key: 'location', header: 'Location', width: 18, hint: 'Office or branch location', align: 'center' },
+  { key: 'laptops', header: 'Laptop(s)', width: 44, hint: 'Asset ID - brand model (serial)', align: 'left' },
+  { key: 'desktops', header: 'Desktop(s)', width: 44, hint: 'Asset ID - brand model (serial)', align: 'left' },
+  { key: 'accessories', header: 'Accessories', width: 40, hint: 'Mouse, Keyboard, Carry Bag', align: 'left' },
+  { key: 'total', header: 'Total Items', width: 12, hint: 'Devices + accessories', align: 'center' },
 ];
 
 const SHEETS = [
   {
     key: 'laptops', name: 'Laptops', title: 'User Wise Laptop List',
-    cols: deviceCols('Laptop Brand', 'laptop'), match: (a) => a.category === 'Laptop', defaultCategory: 'Laptop',
+    cols: deviceCols('Laptop Brand', 'laptop'), match: (a) => a.category === 'Laptop',
   },
   {
     key: 'desktops', name: 'Desktops', title: 'User Wise Desktop List',
-    cols: deviceCols('Desktop Brand', 'desktop'), match: (a) => a.category === 'Desktop', defaultCategory: 'Desktop',
-  },
-  {
-    key: 'accessories', name: 'Accessories', title: 'User Wise IT Accessories List',
-    cols: ACCESSORY_COLS, match: (a) => a.category !== 'Laptop' && a.category !== 'Desktop', defaultCategory: null,
+    cols: deviceCols('Desktop Brand', 'desktop'), match: (a) => a.category === 'Desktop',
   },
 ];
 
@@ -72,28 +67,14 @@ const STATUS_STYLE = {
   Retired: { fill: 'FFD9D9D9', font: 'FF404040' },
 };
 
-const DEFAULT_LISTS = {
-  brand: ['Dell', 'HP', 'Lenovo', 'Acer', 'Asus', 'Apple', 'MSI', 'Microsoft', 'Samsung', 'Other'],
-  processor: [
-    'Intel Core 3 100U', 'Intel Core i3', 'Intel Core i5', 'Intel Core i7',
-    'Intel Core i5 10th Gen', 'Intel Core i5 12th Gen', 'Intel Core i7 12th Gen',
-    'Ryzen 3 5425U', 'Ryzen 5 5625U', 'RYZEN 5 7th Gen', 'RYZEN 7 7th Gen', 'Apple M1', 'Apple M2',
-  ],
-  ram: ['4GB', '8GB', '16GB', '24GB', '32GB', '64GB'],
-  storageSSD: ['128GB SSD', '256GB SSD', '512GB SSD', '1TB SSD', '2TB SSD', 'N/A'],
-  storageHDD: ['500GB HDD', '1TB HDD', '2TB HDD', 'N/A'],
-  os: ['Windows 10', 'Windows 10 Pro', 'Windows 11 Home', 'Windows 11 Pro', 'Ubuntu', 'macOS', 'Other'],
-  status: STATUSES,
-  location: [],
-  category: CATEGORIES.filter((c) => c !== 'Laptop' && c !== 'Desktop'),
-};
-const LIST_KEYS = Object.keys(DEFAULT_LISTS);
+const LIST_KEYS = ['brand', 'processor', 'ram', 'storageSSD', 'storageHDD', 'os', 'status', 'location'];
 
 const thin = (argb) => ({ style: 'thin', color: { argb } });
 const BORDER_DATA = { top: thin('FFBFBFBF'), left: thin('FFBFBFBF'), bottom: thin('FFBFBFBF'), right: thin('FFBFBFBF') };
 const BORDER_HEAD = { top: thin('FF000000'), left: thin('FF000000'), bottom: thin('FF000000'), right: thin('FF000000') };
 
-function buildLists(assets) {
+/** drop-down values = the company's own lists (Settings) + anything already used in the data */
+function buildLists(assets, options) {
   const lists = {};
   for (const key of LIST_KEYS) {
     const seen = new Map();
@@ -101,27 +82,18 @@ function buildLists(assets) {
       const t = String(v || '').trim();
       if (t && !seen.has(t.toLowerCase())) seen.set(t.toLowerCase(), t);
     };
-    DEFAULT_LISTS[key].forEach(add);
-    if (key !== 'status' && key !== 'category') assets.forEach((a) => add(a[key]));
-    if (key === 'status') assets.forEach((a) => add(a.status));
+    (key === 'status' ? STATUSES : options[key] || []).forEach(add);
+    assets.forEach((a) => add(a[key]));
     lists[key] = [...seen.values()];
   }
   if (!lists.location.length) lists.location = ['Head Office'];
   return lists;
 }
 
-function addSheet(wb, def, ctx) {
-  const { companyName, rows, asOf, listRange, template } = ctx;
-  const ws = wb.addWorksheet(def.name, {
-    views: [{ state: 'frozen', xSplit: 2, ySplit: 5, showGridLines: true }],
-    pageSetup: { orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0, paperSize: 9 },
-  });
-
-  def.cols.forEach((c, i) => { ws.getColumn(i + 1).width = c.width; });
-
-  // ---- title block (rows 1-3) ----
-  const span = 7;
-  [[companyName, 1], [def.title, 2], [`As of ${asOf}`, 3]].forEach(([text, r]) => {
+function styleTitleAndHeader(ws, cols, companyName, title, asOf) {
+  cols.forEach((c, i) => { ws.getColumn(i + 1).width = c.width; });
+  const span = Math.min(7, cols.length);
+  [[companyName, 1], [title, 2], [`As of ${asOf}`, 3]].forEach(([text, r]) => {
     ws.mergeCells(r, 1, r, span);
     const cell = ws.getCell(r, 1);
     cell.value = text;
@@ -129,10 +101,9 @@ function addSheet(wb, def, ctx) {
     cell.alignment = { horizontal: 'center', vertical: 'middle' };
   });
 
-  // ---- header (row 4) + hint (row 5) ----
   const head = ws.getRow(4);
   const hint = ws.getRow(5);
-  def.cols.forEach((c, i) => {
+  cols.forEach((c, i) => {
     const h = head.getCell(i + 1);
     h.value = c.header;
     h.font = { name: 'Calibri', bold: true, size: 11 };
@@ -149,8 +120,18 @@ function addSheet(wb, def, ctx) {
   });
   head.height = 18;
   hint.height = 16;
+}
 
-  // ---- data ----
+const newSheet = (wb, name) => wb.addWorksheet(name, {
+  views: [{ state: 'frozen', xSplit: 2, ySplit: 5, showGridLines: true }],
+  pageSetup: { orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0, paperSize: 9 },
+});
+
+function addDeviceSheet(wb, def, ctx) {
+  const { companyName, rows, asOf, listRange, template } = ctx;
+  const ws = newSheet(wb, def.name);
+  styleTitleAndHeader(ws, def.cols, companyName, def.title, asOf);
+
   rows.forEach((a, idx) => {
     const row = ws.getRow(FIRST_DATA_ROW + idx);
     def.cols.forEach((c, i) => {
@@ -159,11 +140,12 @@ function addSheet(wb, def, ctx) {
       if (c.key === 'sl') v = idx + 1;
       else if (c.key === 'purchaseDate') v = a.purchaseDate ? new Date(a.purchaseDate) : null;
       else if (c.key === 'storageSSD' || c.key === 'storageHDD') v = a[c.key] || 'N/A';
+      else if (c.key === 'accessories') v = (a.accessories || []).map(accessoryLabel).join(', ');
       else v = a[c.key] || null;
 
       cell.value = v === '' ? null : v;
       cell.font = { name: 'Calibri', size: 11 };
-      cell.alignment = { horizontal: c.align || 'left', vertical: 'middle' };
+      cell.alignment = { horizontal: c.align || 'left', vertical: 'middle', wrapText: c.key === 'accessories' };
       cell.border = BORDER_DATA;
       if (c.key === 'purchaseDate') cell.numFmt = 'dd-mmm-yyyy';
 
@@ -179,50 +161,75 @@ function addSheet(wb, def, ctx) {
     });
   });
 
-  // ---- drop-downs (free typing is still allowed) ----
-  const lastRow = FIRST_DATA_ROW + Math.max(rows.length, 0) + (template ? 500 : 300);
+  const lastRow = FIRST_DATA_ROW + rows.length + (template ? 500 : 300);
   def.cols.forEach((c, i) => {
     if (!c.list) return;
     const letter = ws.getColumn(i + 1).letter;
     ws.dataValidations.add(`${letter}${FIRST_DATA_ROW}:${letter}${lastRow}`, {
-      type: 'list',
-      allowBlank: true,
-      showErrorMessage: false,
-      formulae: [listRange[c.list]],
+      type: 'list', allowBlank: true, showErrorMessage: false, formulae: [listRange[c.list]],
     });
   });
+}
 
-  return ws;
+const deviceLine = (d) => {
+  const name = [d.brand, d.model].filter(Boolean).join(' ');
+  return [d.assetId, name].filter(Boolean).join(' - ') + (d.serialNo ? ` (SN ${d.serialNo})` : '');
+};
+
+function addEmployeeSheet(wb, ctx) {
+  const { companyName, asOf, assets } = ctx;
+  const ws = newSheet(wb, 'Employee Wise');
+  styleTitleAndHeader(ws, EMPLOYEE_COLS, companyName, 'Employee Wise Device & Accessories List', asOf);
+
+  const { employees } = groupEmployees(assets);
+  employees.forEach((e, idx) => {
+    const row = ws.getRow(FIRST_DATA_ROW + idx);
+    const laptops = e.devices.filter((d) => d.category === 'Laptop').map(deviceLine);
+    const desktops = e.devices.filter((d) => d.category === 'Desktop').map(deviceLine);
+    const accessories = e.accessories.map(accessoryLabel);
+    const values = {
+      sl: idx + 1, name: e.name, empId: e.empId || null, department: e.department || null, location: e.location || null,
+      laptops: laptops.join('\n') || null, desktops: desktops.join('\n') || null,
+      accessories: accessories.join(', ') || null, total: e.devices.length + e.accessories.length,
+    };
+    EMPLOYEE_COLS.forEach((c, i) => {
+      const cell = row.getCell(i + 1);
+      cell.value = values[c.key];
+      cell.font = { name: 'Calibri', size: 11 };
+      cell.alignment = { horizontal: c.align || 'left', vertical: 'middle', wrapText: true };
+      cell.border = BORDER_DATA;
+    });
+    row.height = Math.max(16, 15 * Math.max(laptops.length, desktops.length, 1, Math.ceil(accessories.join(', ').length / 40)));
+  });
 }
 
 /**
  * @param {object} o
  * @param {string} o.companyName
- * @param {Array}  o.assets      plain asset objects
- * @param {string} o.which       all | laptops | desktops | accessories
- * @param {boolean} o.template   true => empty file with hint row only
+ * @param {Array}  o.assets
+ * @param {string} o.which    all | laptops | desktops | employees
+ * @param {boolean} o.template true => empty file with hint row only
+ * @param {object} o.options   the company's drop-down lists
  */
-async function buildWorkbook({ companyName, assets = [], which = 'all', template = false, timezone = 'Asia/Dhaka' }) {
+async function buildWorkbook({ companyName, assets = [], which = 'all', template = false, options = null, timezone = 'Asia/Dhaka' }) {
   const wb = new ExcelJS.Workbook();
   wb.creator = 'TechsVentory';
   wb.created = new Date();
 
   const data = template ? [] : assets;
-  const lists = buildLists(data);
+  const lists = buildLists(data, options || withDefaults(null));
   const listRange = {};
   LIST_KEYS.forEach((k, i) => {
     const letter = String.fromCharCode(65 + i);
-    listRange[k] = `Lists!$${letter}$2:$${letter}$${lists[k].length + 1}`;
+    listRange[k] = `Lists!$${letter}$2:$${letter}$${Math.max(lists[k].length, 1) + 1}`;
   });
 
   const asOf = fmtDot(new Date(), timezone);
-  const chosen = SHEETS.filter((s) => which === 'all' || s.key === which);
-  for (const def of chosen) {
-    addSheet(wb, def, {
-      companyName, asOf, listRange, template,
-      rows: data.filter(def.match),
-    });
+  for (const def of SHEETS) {
+    if (which !== 'all' && which !== def.key) continue;
+    addDeviceSheet(wb, def, { companyName, asOf, listRange, template, rows: data.filter(def.match) });
   }
+  if (!template && (which === 'all' || which === 'employees')) addEmployeeSheet(wb, { companyName, asOf, assets: data });
 
   const ls = wb.addWorksheet('Lists', { state: 'hidden' });
   LIST_KEYS.forEach((k, i) => {
@@ -238,8 +245,9 @@ async function buildWorkbook({ companyName, assets = [], which = 'all', template
 const HEADER_MAP = {
   'sl no.': 'sl', 'sl no': 'sl', sl: 'sl', 'sl.': 'sl',
   'asset id': 'assetId', 'asset no': 'assetId',
-  'laptop brand': 'brand', 'desktop brand': 'brand', brand: 'brand', 'item brand': 'brand',
+  'laptop brand': 'brand', 'desktop brand': 'brand', brand: 'brand',
   model: 'model',
+  'serial no.': 'serialNo', 'serial no': 'serialNo', serial: 'serialNo', 'serial number': 'serialNo',
   processor: 'processor', cpu: 'processor',
   ram: 'ram', memory: 'ram',
   'storage (ssd)': 'storageSSD', ssd: 'storageSSD',
@@ -251,26 +259,42 @@ const HEADER_MAP = {
   department: 'department',
   location: 'location',
   status: 'status',
+  accessories: 'accessoriesText', accessory: 'accessoriesText',
   remarks: 'remarks', remark: 'remarks',
   'item type': 'category', type: 'category', category: 'category',
-  'serial no.': 'serialNo', 'serial no': 'serialNo', serial: 'serialNo', 'serial number': 'serialNo',
-  'capacity / size': 'capacity', capacity: 'capacity', size: 'capacity',
 };
 
-const looksLikeHint = (r) =>
-  /^(lap|dsk|desk|acc)\d{3}$/i.test(r.assetId) &&
-  (r.model.toLowerCase() === 'abc 5410' || r.brand.toLowerCase() === 'dell, hp' ||
-    r.assignedTo.toLowerCase().startsWith('name of employee') || r.status.toLowerCase().startsWith('active, in repair'));
+const SKIP_SHEETS = ['lists', 'employee wise', 'employees'];
+
+const looksLikeHint = (r) => {
+  const g = (k) => String(r[k] || '').toLowerCase();
+  return /^(lap|dsk|desk|acc)\d{3}$/i.test(r.assetId || '') &&
+    (g('model') === 'abc 5410' || g('brand') === 'dell, hp' ||
+      g('assignedTo').startsWith('name of employee') || g('status').startsWith('active, in repair'));
+};
+
+/** "Mouse, Keyboard (Dell KB216), UPS"  ->  [{type, detail}] */
+function parseAccessories(text) {
+  return String(text || '')
+    .split(/,(?![^()]*\))/)
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .map((part) => {
+      const m = part.match(/^(.*?)\s*\((.*)\)\s*$/);
+      const type = normalizeAccessoryType(m ? m[1] : part);
+      return { type, detail: m ? m[2].trim() : '' };
+    })
+    .filter((a) => a.type);
+}
 
 function sheetCategory(name, fallback) {
   const n = name.toLowerCase();
   if (n.includes('laptop')) return 'Laptop';
   if (n.includes('desktop')) return 'Desktop';
-  if (n.includes('accessor')) return null; // read from "Item Type" column
   return fallback;
 }
 
-/** Reads a workbook in the same layout produced by buildWorkbook (header row detected by "Asset ID"). */
+/** Reads a workbook in the layout produced by buildWorkbook (header row found by "Asset ID"). */
 async function parseWorkbook(buffer, fallbackCategory = 'Laptop') {
   const wb = new ExcelJS.Workbook();
   await wb.xlsx.load(buffer);
@@ -280,7 +304,7 @@ async function parseWorkbook(buffer, fallbackCategory = 'Laptop') {
   let skipped = 0;
 
   wb.eachSheet((ws) => {
-    if (ws.name.toLowerCase() === 'lists' || ws.state !== 'visible') return;
+    if (SKIP_SHEETS.includes(ws.name.toLowerCase()) || ws.state !== 'visible') return;
 
     let headerRow = 0;
     for (let r = 1; r <= Math.min(ws.rowCount, 25) && !headerRow; r++) {
@@ -293,7 +317,6 @@ async function parseWorkbook(buffer, fallbackCategory = 'Laptop') {
       return;
     }
 
-    // column index -> field
     const colMap = {};
     let storageSeen = 0;
     ws.getRow(headerRow).eachCell((cell, col) => {
@@ -305,17 +328,12 @@ async function parseWorkbook(buffer, fallbackCategory = 'Laptop') {
         colMap[col] = HEADER_MAP[text];
       }
     });
-
-    const fixedCategory = sheetCategory(ws.name, fallbackCategory);
-    const hasTypeCol = Object.values(colMap).includes('category');
+    const present = new Set(Object.values(colMap));
+    const sheetDefault = sheetCategory(ws.name, fallbackCategory);
 
     for (let r = headerRow + 1; r <= ws.rowCount; r++) {
       const row = ws.getRow(r);
-      const rec = {
-        assetId: '', brand: '', model: '', processor: '', ram: '', storageSSD: '', storageHDD: '',
-        os: '', assignedTo: '', empId: '', department: '', location: '', status: '', remarks: '',
-        category: '', serialNo: '', capacity: '',
-      };
+      const rec = {};
       let purchaseRaw = null;
 
       Object.entries(colMap).forEach(([col, key]) => {
@@ -325,32 +343,34 @@ async function parseWorkbook(buffer, fallbackCategory = 'Laptop') {
         rec[key] = toText(v);
       });
 
-      if (!rec.assetId && !rec.model && !rec.assignedTo && !rec.brand && !rec.empId && !rec.serialNo) continue;
+      const has = (k) => rec[k];
+      if (!has('assetId') && !has('model') && !has('assignedTo') && !has('brand') && !has('empId') && !has('serialNo')) continue;
       if (looksLikeHint(rec)) { skipped += 1; continue; }
+      if (rec.assetId === undefined) rec.assetId = '';
 
       ['storageSSD', 'storageHDD'].forEach((k) => {
-        if (/^n\/?a$/i.test(rec[k]) || rec[k] === '-') rec[k] = '';
+        if (rec[k] !== undefined && (/^n\/?a$/i.test(rec[k]) || rec[k] === '-')) rec[k] = '';
       });
 
-      const purchaseDate = parseDate(purchaseRaw);
-      if (purchaseRaw && !purchaseDate) {
-        errors.push({ sheet: ws.name, row: r, message: `Purchase date "${toText(purchaseRaw)}" not understood - left blank` });
+      const out = { ...rec };
+      delete out.accessoriesText;
+      delete out.category;
+      if (present.has('purchaseDate')) {
+        const purchaseDate = parseDate(purchaseRaw);
+        if (purchaseRaw && !purchaseDate) {
+          errors.push({ sheet: ws.name, row: r, message: `Purchase date "${toText(purchaseRaw)}" not understood - left blank` });
+        }
+        out.purchaseDate = purchaseDate;
       }
+      if (present.has('status')) out.status = normalizeStatus(rec.status);
+      if (present.has('accessoriesText')) out.accessories = parseAccessories(rec.accessoriesText);
 
-      const category = fixedCategory || (hasTypeCol ? normalizeCategory(rec.category) : 'Other');
-
-      rows.push({
-        ...rec,
-        category,
-        purchaseDate,
-        status: normalizeStatus(rec.status),
-        _sheet: ws.name,
-        _row: r,
-      });
+      out.category = rec.category ? normalizeCategory(rec.category, sheetDefault) : sheetDefault;
+      rows.push({ ...out, _sheet: ws.name, _row: r });
     }
   });
 
   return { rows, errors, skipped };
 }
 
-module.exports = { buildWorkbook, parseWorkbook, SHEETS };
+module.exports = { buildWorkbook, parseWorkbook, parseAccessories };
