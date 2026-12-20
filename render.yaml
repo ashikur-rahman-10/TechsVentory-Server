@@ -1,0 +1,22 @@
+services:
+  - type: web
+    name: techsventory-api
+    runtime: node
+    plan: free
+    rootDir: server
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_VERSION
+        value: 20
+      - key: MONGODB_URI
+        sync: false
+      - key: FIREBASE_SERVICE_ACCOUNT
+        sync: false
+      - key: IMGBB_API_KEY
+        sync: false
+      - key: CLIENT_ORIGINS
+        sync: false
+      - key: EXPORT_TIMEZONE
+        value: Asia/Dhaka
