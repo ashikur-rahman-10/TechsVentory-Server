@@ -6,6 +6,7 @@ const companyAccess = require('../middleware/companyAccess');
 const { CATEGORIES, withDefaults } = require('../utils/constants');
 const { sanitize, httpError } = require('../utils/assetFields');
 const { buildWorkbook, parseWorkbook } = require('../utils/excel');
+const { byAssetId } = require('../utils/employees');
 
 const router = express.Router({ mergeParams: true });
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 4 * 1024 * 1024 } });
@@ -36,7 +37,7 @@ router.get('/', companyAccess('view'), async (req, res, next) => {
 /* --------------------------- export / template --------------------------- */
 async function sendWorkbook(req, res, template) {
   const which = SHEET_KEYS.includes(req.query.sheet) ? req.query.sheet : 'all';
-  const assets = template ? [] : await Asset.find({ company: req.company._id }).sort({ createdAt: 1, _id: 1 }).lean();
+  const assets = template ? [] : (await Asset.find({ company: req.company._id }).lean()).sort(byAssetId);
   const buffer = await buildWorkbook({
     companyName: req.company.name,
     assets,
@@ -75,10 +76,18 @@ router.post('/import', companyAccess('import'), upload.single('file'), async (re
     }
 
     // auto-generate ids for rows without one
+    // (never reuse an ID that is written in the file or already in the database)
     const blanks = rows.filter((r) => !r.assetId);
     if (blanks.length) {
-      const ids = await reserveAssetIds(req.company._id, blanks.length);
-      blanks.forEach((r, i) => { r.assetId = ids[i]; });
+      const taken = new Set(rows.map((r) => r.assetId).filter(Boolean));
+      const existing = await Asset.find({ company: req.company._id }).select('assetId').lean();
+      existing.forEach((a) => taken.add(a.assetId));
+      let free = [];
+      while (free.length < blanks.length) {
+        const ids = await reserveAssetIds(req.company._id, blanks.length - free.length);
+        free = free.concat(ids.filter((id) => !taken.has(id)));
+      }
+      blanks.forEach((r, i) => { r.assetId = free[i]; });
     }
 
     // same Asset ID twice in the file: the last row wins

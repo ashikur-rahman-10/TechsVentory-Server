@@ -41,10 +41,13 @@ const EMPLOYEE_COLS = [
   { key: 'empId', header: 'EMP. ID', width: 11, hint: '12345', align: 'center' },
   { key: 'department', header: 'Department', width: 28, hint: 'Department', align: 'left' },
   { key: 'location', header: 'Location', width: 18, hint: 'Office or branch location', align: 'center' },
-  { key: 'laptops', header: 'Laptop(s)', width: 44, hint: 'Asset ID - brand model (serial)', align: 'left' },
-  { key: 'desktops', header: 'Desktop(s)', width: 44, hint: 'Asset ID - brand model (serial)', align: 'left' },
-  { key: 'accessories', header: 'Accessories', width: 40, hint: 'Mouse, Keyboard, Carry Bag', align: 'left' },
-  { key: 'total', header: 'Total Items', width: 12, hint: 'Devices + accessories', align: 'center' },
+  { key: 'type', header: 'Device Type', width: 13, hint: 'Laptop / Desktop', align: 'center' },
+  { key: 'assetId', header: 'Asset ID', width: 20, hint: 'LAP001', align: 'left' },
+  { key: 'brand', header: 'Brand', width: 13, hint: 'Dell, HP', align: 'center' },
+  { key: 'model', header: 'Model', width: 24, hint: 'ABC 5410', align: 'center' },
+  { key: 'serialNo', header: 'Serial No.', width: 20, hint: 'SN123456', align: 'center' },
+  { key: 'status', header: 'Status', width: 14, hint: 'Active', align: 'center' },
+  { key: 'accessories', header: 'Accessories', width: 38, hint: 'Mouse, Keyboard, Carry Bag', align: 'left' },
 ];
 
 const SHEETS = [
@@ -171,35 +174,40 @@ function addDeviceSheet(wb, def, ctx) {
   });
 }
 
-const deviceLine = (d) => {
-  const name = [d.brand, d.model].filter(Boolean).join(' ');
-  return [d.assetId, name].filter(Boolean).join(' - ') + (d.serialNo ? ` (SN ${d.serialNo})` : '');
-};
-
+/** One row per device (an employee with 2 devices = 2 rows, 30 agents = 30 rows). */
 function addEmployeeSheet(wb, ctx) {
   const { companyName, asOf, assets } = ctx;
   const ws = newSheet(wb, 'Employee Wise');
   styleTitleAndHeader(ws, EMPLOYEE_COLS, companyName, 'Employee Wise Device & Accessories List', asOf);
 
   const { employees } = groupEmployees(assets);
-  employees.forEach((e, idx) => {
-    const row = ws.getRow(FIRST_DATA_ROW + idx);
-    const laptops = e.devices.filter((d) => d.category === 'Laptop').map(deviceLine);
-    const desktops = e.devices.filter((d) => d.category === 'Desktop').map(deviceLine);
-    const accessories = e.accessories.map(accessoryLabel);
-    const values = {
-      sl: idx + 1, name: e.name, empId: e.empId || null, department: e.department || null, location: e.location || null,
-      laptops: laptops.join('\n') || null, desktops: desktops.join('\n') || null,
-      accessories: accessories.join(', ') || null, total: e.devices.length + e.accessories.length,
-    };
-    EMPLOYEE_COLS.forEach((c, i) => {
-      const cell = row.getCell(i + 1);
-      cell.value = values[c.key];
-      cell.font = { name: 'Calibri', size: 11 };
-      cell.alignment = { horizontal: c.align || 'left', vertical: 'middle', wrapText: true };
-      cell.border = BORDER_DATA;
+  let n = 0;
+  employees.forEach((e, group) => {
+    e.devices.forEach((d) => {
+      const row = ws.getRow(FIRST_DATA_ROW + n);
+      n += 1;
+      const values = {
+        sl: n, name: e.name, empId: d.empId || e.empId || null, department: d.department || e.department || null,
+        location: d.location || e.location || null, type: d.category, assetId: d.assetId,
+        brand: d.brand || null, model: d.model || null, serialNo: d.serialNo || null, status: d.status || null,
+        accessories: (d.accessories || []).map(accessoryLabel).join(', ') || null,
+      };
+      EMPLOYEE_COLS.forEach((c, i) => {
+        const cell = row.getCell(i + 1);
+        cell.value = values[c.key];
+        cell.font = { name: 'Calibri', size: 11 };
+        cell.alignment = { horizontal: c.align || 'left', vertical: 'middle', wrapText: c.key === 'accessories' };
+        cell.border = BORDER_DATA;
+        if (group % 2 === 1) cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF2F6FC' } };
+        if (c.key === 'status') {
+          const st = STATUS_STYLE[d.status];
+          if (st) {
+            cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: st.fill } };
+            cell.font = { name: 'Calibri', size: 11, color: { argb: st.font } };
+          }
+        }
+      });
     });
-    row.height = Math.max(16, 15 * Math.max(laptops.length, desktops.length, 1, Math.ceil(accessories.join(', ').length / 40)));
   });
 }
 
@@ -347,6 +355,10 @@ async function parseWorkbook(buffer, fallbackCategory = 'Laptop') {
       if (!has('assetId') && !has('model') && !has('assignedTo') && !has('brand') && !has('empId') && !has('serialNo')) continue;
       if (looksLikeHint(rec)) { skipped += 1; continue; }
       if (rec.assetId === undefined) rec.assetId = '';
+      // a row with no Asset ID and no device details (only a stray name / EMP. ID) is not a device
+      const emptyVal = (v) => !v || /^(-|n\/?a)$/i.test(v);
+      const hasDevice = ['brand', 'model', 'serialNo', 'processor', 'ram', 'storageSSD', 'storageHDD', 'os'].some((k) => !emptyVal(rec[k]));
+      if (!rec.assetId && !hasDevice) { skipped += 1; continue; }
 
       ['storageSSD', 'storageHDD'].forEach((k) => {
         if (rec[k] !== undefined && (/^n\/?a$/i.test(rec[k]) || rec[k] === '-')) rec[k] = '';
@@ -365,7 +377,9 @@ async function parseWorkbook(buffer, fallbackCategory = 'Laptop') {
       if (present.has('status')) out.status = normalizeStatus(rec.status);
       if (present.has('accessoriesText')) out.accessories = parseAccessories(rec.accessoriesText);
 
-      out.category = rec.category ? normalizeCategory(rec.category, sheetDefault) : sheetDefault;
+      // old sheets keep the type ("Laptop" / "Desktop") in the Brand column
+      const typeText = rec.category || (/^(laptop|desktop)$/i.test(rec.brand || '') ? rec.brand : '');
+      out.category = typeText ? normalizeCategory(typeText, sheetDefault) : sheetDefault;
       rows.push({ ...out, _sheet: ws.name, _row: r });
     }
   });

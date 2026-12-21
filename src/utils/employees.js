@@ -1,3 +1,6 @@
+const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+const byAssetId = (a, b) => collator.compare(a.assetId || '', b.assetId || '');
+
 const accessoryLabel = (a) => (a.detail ? `${a.type} (${a.detail})` : a.type);
 
 const isStockName = (n) => !n || /^(in\s*stock|stock|unassigned|n\/a|-)$/i.test(String(n).trim());
@@ -25,7 +28,9 @@ function groupEmployees(assets) {
     (a.accessories || []).forEach((x) => e.accessories.push({ type: x.type, detail: x.detail || '', assetId: a.assetId }));
   }
   const employees = [...map.values()].sort((x, y) => x.name.localeCompare(y.name));
+  employees.forEach((e) => e.devices.sort(byAssetId));
+  stock.sort(byAssetId);
   return { employees, stock };
 }
 
-module.exports = { groupEmployees, accessoryLabel, isStockName };
+module.exports = { groupEmployees, accessoryLabel, isStockName, byAssetId };

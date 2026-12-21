@@ -35,9 +35,13 @@ const assets = [
   if (!['Laptops', 'Desktops', 'Employee Wise'].every((n) => names.includes(n))) fail('missing sheet');
 
   const emp = wb.getWorksheet('Employee Wise');
-  const e1 = emp.getRow(6);
-  if (e1.getCell(2).value !== 'Employee One') fail('employee sheet first row should be Employee One, got ' + e1.getCell(2).value);
-  if (e1.getCell(9).value !== 6) fail('Employee One should hold 1 laptop + 1 desktop + 4 accessories = 6, got ' + e1.getCell(9).value);
+  const nameAt = (r) => emp.getRow(r).getCell(2).value;
+  // one row per device: Employee One has 2 devices -> 2 rows, Employee Two -> 1 row (stock is not listed)
+  if (nameAt(6) !== 'Employee One' || nameAt(7) !== 'Employee One' || nameAt(8) !== 'Employee Two' || nameAt(9)) {
+    fail('employee sheet should have one row per device: ' + [6, 7, 8, 9].map(nameAt).join(' | '));
+  }
+  if (emp.getRow(7).getCell(7).value !== 'DEMO/00004') fail('second Employee One row should be the desktop');
+  if (!String(emp.getRow(6).getCell(12).value).includes('Mouse')) fail('accessories missing on employee row');
 
   const { rows, errors, skipped } = await parseWorkbook(Buffer.from(buf));
   console.log('re-imported rows:', rows.length, 'skipped hint rows:', skipped, 'errors:', errors);
@@ -60,5 +64,18 @@ const assets = [
   const t = await parseWorkbook(Buffer.from(tpl));
   if (t.rows.length !== 0) fail('template should have no data rows');
   console.log('TEMPLATE OK');
+
+  // old-style sheet: type kept in the Brand column, stray rows with only an EMP. ID
+  const old = new ExcelJS.Workbook();
+  const ws = old.addWorksheet('User Wise Laptop List');
+  ws.addRow(['SL No.', 'Asset ID', 'Laptop Brand', 'Model', 'Assigned To', 'EMP. ID']);
+  ws.addRow([1, 'X/00001', 'Desktop', 'Optiplex', 'Person A', '11']);
+  ws.addRow([2, 'X/00002', 'Laptop', 'Vostro', 'Person B', '12']);
+  ws.addRow([null, null, null, null, null, '22024']);
+  ws.addRow([null, null, null, null, 'Person C', '15970']);
+  const o = await parseWorkbook(Buffer.from(await old.xlsx.writeBuffer()));
+  if (o.rows.length !== 2 || o.skipped !== 2) fail(`stray rows should be skipped: rows ${o.rows.length}, skipped ${o.skipped}`);
+  if (o.rows[0].category !== 'Desktop' || o.rows[1].category !== 'Laptop') fail('type in Brand column not detected');
+  console.log('OLD SHEET OK');
   fs.unlinkSync(out);
 })().catch((e) => { console.error(e); process.exit(1); });
